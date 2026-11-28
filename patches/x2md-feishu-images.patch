@@ -1,0 +1,106 @@
+=== extension/feishu.js ===
+--- feishu.js.bak-20261128	2026-11-28 15:36:48.231243600 +0800
++++ feishu.js	2026-11-28 15:37:04.681599100 +0800
+@@ -266,6 +266,40 @@
+         return text.replace(/^最近修改:\s*/, "");
+     }
+ 
++    function feishuImageFilename(url) {
++        const text = String(url || "");
++        let hash = 0;
++        for (let i = 0; i < text.length; i += 1) hash = ((hash << 5) - hash + text.charCodeAt(i)) | 0;
++        return `feishu-${Math.abs(hash).toString(16)}.png`;
++    }
++
++    function localizeFeishuImagesForObsidian(data) {
++        if (!data || typeof data.article_content !== "string") return data;
++        const pending = [];
++        const seen = new Set();
++        const articleContent = data.article_content.replace(/!\[\]\((https?:\/\/[^\s)]+)\)/g, (match, rawUrl) => {
++            const url = String(rawUrl || "");
++            if (!/feishu\.cn/i.test(url) || seen.has(url)) return match;
++            seen.add(url);
++            const filename = feishuImageFilename(url);
++            pending.push({ url, filename });
++            return `![[X2MD/${filename}]]`;
++        });
++        return { ...data, article_content: articleContent, _x2md_feishu_images: pending };
++    }
++
++    function requestFeishuImageDownloads(images) {
++        if (!Array.isArray(images) || !images.length) return;
++        if (typeof chrome === "undefined" || !chrome.runtime?.sendMessage) return;
++        try {
++            chrome.runtime.sendMessage({ action: "download_feishu_images", data: { images } }, () => {
++                void chrome.runtime?.lastError;
++            });
++        } catch (error) {
++            // 下载请求失败不应阻断笔记保存
++        }
++    }
++
+     function extractFeishuDocumentData(doc = document, options = {}) {
+         const pageUrl = options.pageUrl || doc.location?.href || globalScope.location?.href || "";
+         const root = doc.querySelector?.("#docx") || doc.querySelector?.(".garr-container-docx");
+@@ -347,6 +381,11 @@
+             }
+         }
+         data ||= extractFeishuDocumentData(doc, { pageUrl });
++        if (data) {
++            data = localizeFeishuImagesForObsidian(data);
++            requestFeishuImageDownloads(data._x2md_feishu_images || []);
++            delete data._x2md_feishu_images;
++        }
+         return globalScope.captureLegacyWebDocument?.(data, {
+             capturedAt: context.capturedAt,
+             capturePath: blocks?.length ? "feishu-scroll-blocks" : "feishu-dom-blocks",
+=== extension/message_dispatcher.js ===
+--- message_dispatcher.js.bak-20261128	2026-11-28 15:36:48.312135600 +0800
++++ message_dispatcher.js	2026-11-28 15:37:09.232735800 +0800
+@@ -95,6 +95,7 @@
+             force_save_tweet: (message) => deps.save(deps.applyTranslationOverride(message.data || {})),
+             download_video: (message, sender) => deps.downloadVideo(message.data || {}, sender),
+             download_audio_space: (message, sender) => deps.downloadAudioSpace(message.data || {}, sender),
++            download_feishu_images: (message) => deps.downloadFeishuImages(message.data || {}),
+             translate_tweet: async (message) => {
+                 const id = message.data?.tweetId || String(message.data?.url || "").match(/\/status\/(\d+)/)?.[1] || "";
+                 const result = await deps.translateTweet(id);
+=== extension/background_runtime.js ===
+--- background_runtime.js.bak-20261128	2026-11-28 15:36:48.393717900 +0800
++++ background_runtime.js	2026-11-28 15:37:18.556306300 +0800
+@@ -679,6 +679,27 @@
+             });
+         }
+ 
++        async function downloadFeishuImages(data) {
++            const images = Array.isArray(data?.images) ? data.images : [];
++            const results = [];
++            for (const item of images) {
++                const url = String(item?.url || "");
++                const filename = String(item?.filename || "");
++                if (!/^https:\/\/[^\/]+\.feishu\.cn\//.test(url) || !filename || /[\\/]/.test(filename)) continue;
++                try {
++                    const downloadId = await startBrowserDownload({
++                        url,
++                        filename: `X2MD/${filename}`,
++                        conflictAction: "overwrite",
++                    });
++                    results.push({ url, filename, downloadId, success: true });
++                } catch (error) {
++                    results.push({ url, filename, success: false, error: error?.message || String(error) });
++                }
++            }
++            return { success: true, results };
++        }
++
+         let offscreenCreating = null;
+         async function ensureOffscreenDocument() {
+             if (await chrome.offscreen.hasDocument()) return;
+@@ -915,6 +936,7 @@
+             enrich: (mode, data) => xEnrichment.enrich(mode, data),
+             save: saveCapturePayload,
+             downloadVideo,
++            downloadFeishuImages,
+             downloadAudioSpace,
+             applyCustomSavePath: applyCustomSavePathSelection,
+             applyTranslationOverride: applyTranslationOverrideToData,
