@@ -336,7 +336,13 @@
         const collect = () => {
             for (const block of doc.querySelectorAll?.("#docx .block[data-block-type]") || []) {
                 const id = block.getAttribute?.("data-block-id");
-                if (id && !seen.has(id)) seen.set(id, block.cloneNode(true));
+                if (!id) continue;
+                const rect = block.getBoundingClientRect?.();
+                const position = rect && Number.isFinite(rect.top) ? Math.round(rect.top + container.scrollTop) : 0;
+                const existing = seen.get(id);
+                if (!existing || position < existing.position) {
+                    seen.set(id, { node: block.cloneNode(true), position });
+                }
             }
         };
         const step = Math.max(container.clientHeight * 0.7, 300);
@@ -357,12 +363,12 @@
         }
         container.scrollTop = originalScrollTop;
         return [...seen.entries()]
-            .sort(([left], [right]) => {
-                const a = parseInt(left, 10);
-                const b = parseInt(right, 10);
-                return Number.isFinite(a) && Number.isFinite(b) ? a - b : left.localeCompare(right);
+            .sort(([, left], [, right]) => {
+                const a = Number(left.position) || 0;
+                const b = Number(right.position) || 0;
+                return a - b;
             })
-            .map(([, block]) => block);
+            .map(([, entry]) => entry.node);
     }
 
     async function captureFeishuDocument(context = {}) {
