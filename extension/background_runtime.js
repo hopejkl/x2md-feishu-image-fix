@@ -700,6 +700,27 @@
             return { success: true, results };
         }
 
+        async function downloadWechatImages(data) {
+            const images = Array.isArray(data?.images) ? data.images : [];
+            const results = [];
+            for (const item of images) {
+                const url = String(item?.url || "");
+                const filename = String(item?.filename || "");
+                if (!/^https:\/\/[^\/]*(?:mmbiz\.qpic\.cn|mmbiz\.wpimg\.cn)\//.test(url) || !filename || /[\\/]/.test(filename)) continue;
+                try {
+                    const downloadId = await startBrowserDownload({
+                        url,
+                        filename: `X2MD/${filename}`,
+                        conflictAction: "overwrite",
+                    });
+                    results.push({ url, filename, downloadId, success: true });
+                } catch (error) {
+                    results.push({ url, filename, success: false, error: error?.message || String(error) });
+                }
+            }
+            return { success: true, results };
+        }
+
         let offscreenCreating = null;
         async function ensureOffscreenDocument() {
             if (await chrome.offscreen.hasDocument()) return;
@@ -937,6 +958,7 @@
             save: saveCapturePayload,
             downloadVideo,
             downloadFeishuImages,
+            downloadWechatImages,
             downloadAudioSpace,
             applyCustomSavePath: applyCustomSavePathSelection,
             applyTranslationOverride: applyTranslationOverrideToData,
