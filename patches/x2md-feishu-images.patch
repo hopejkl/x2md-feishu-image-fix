@@ -1,6 +1,6 @@
 === extension/feishu.js ===
 --- feishu.js.bak-20261128	2026-11-28 15:36:48.231243600 +0800
-+++ feishu.js	2026-11-28 15:37:04.681599100 +0800
++++ feishu.js	2026-11-28 16:26:32.998562800 +0800
 @@ -266,6 +266,40 @@
          return text.replace(/^最近修改:\s*/, "");
      }
@@ -42,7 +42,40 @@
      function extractFeishuDocumentData(doc = document, options = {}) {
          const pageUrl = options.pageUrl || doc.location?.href || globalScope.location?.href || "";
          const root = doc.querySelector?.("#docx") || doc.querySelector?.(".garr-container-docx");
-@@ -347,6 +381,11 @@
+@@ -302,7 +336,13 @@
+         const collect = () => {
+             for (const block of doc.querySelectorAll?.("#docx .block[data-block-type]") || []) {
+                 const id = block.getAttribute?.("data-block-id");
+-                if (id && !seen.has(id)) seen.set(id, block.cloneNode(true));
++                if (!id) continue;
++                const rect = block.getBoundingClientRect?.();
++                const position = rect && Number.isFinite(rect.top) ? Math.round(rect.top + container.scrollTop) : 0;
++                const existing = seen.get(id);
++                if (!existing || position < existing.position) {
++                    seen.set(id, { node: block.cloneNode(true), position });
++                }
+             }
+         };
+         const step = Math.max(container.clientHeight * 0.7, 300);
+@@ -323,12 +363,12 @@
+         }
+         container.scrollTop = originalScrollTop;
+         return [...seen.entries()]
+-            .sort(([left], [right]) => {
+-                const a = parseInt(left, 10);
+-                const b = parseInt(right, 10);
+-                return Number.isFinite(a) && Number.isFinite(b) ? a - b : left.localeCompare(right);
++            .sort(([, left], [, right]) => {
++                const a = Number(left.position) || 0;
++                const b = Number(right.position) || 0;
++                return a - b;
+             })
+-            .map(([, block]) => block);
++            .map(([, entry]) => entry.node);
+     }
+ 
+     async function captureFeishuDocument(context = {}) {
+@@ -347,6 +387,11 @@
              }
          }
          data ||= extractFeishuDocumentData(doc, { pageUrl });
@@ -54,21 +87,107 @@
          return globalScope.captureLegacyWebDocument?.(data, {
              capturedAt: context.capturedAt,
              capturePath: blocks?.length ? "feishu-scroll-blocks" : "feishu-dom-blocks",
+=== extension/wechat.js ===
+--- wechat.js.bak-20261128	2026-11-28 16:14:01.016936400 +0800
++++ wechat.js	2026-11-28 16:15:09.935816500 +0800
+@@ -269,6 +269,65 @@
+         return "";
+     }
+ 
++    function wechatImageFilename(url) {
++        const text = String(url || "");
++        let hash = 0;
++        for (let i = 0; i < text.length; i += 1) hash = ((hash << 5) - hash + text.charCodeAt(i)) | 0;
++        let ext = ".png";
++        const fmtMatch = text.match(/[?&]wx_fmt=([a-zA-Z0-9]+)/);
++        const fmt = (fmtMatch?.[1] || "").toLowerCase();
++        if (fmt === "jpeg" || fmt === "jpg") ext = ".jpg";
++        else if (fmt === "gif") ext = ".gif";
++        else if (fmt === "webp") ext = ".webp";
++        return `wechat-${Math.abs(hash).toString(16)}${ext}`;
++    }
++
++    function normalizeWechatImageUrl(url) {
++        try {
++            const parsed = new URL(String(url || ""));
++            parsed.hash = "";
++            const wxFmt = parsed.searchParams.get("wx_fmt") || parsed.searchParams.get("tp");
++            const next = new URLSearchParams();
++            if (wxFmt) next.set("wx_fmt", wxFmt);
++            parsed.search = next.toString() ? "?" + next.toString() : "";
++            return parsed.href;
++        } catch (error) {
++            return String(url || "").split("#")[0];
++        }
++    }
++
++    function localizeWechatImagesForObsidian(data) {
++        if (!data || typeof data.article_content !== "string") return data;
++        const pending = [];
++        const seen = new Set();
++        const articleContent = data.article_content.replace(
++            /!\[([^\]]*)\]\((https?:\/\/[^\s)]+)(?:\s+"[^"]*")?\)/g,
++            (match, alt, rawUrl) => {
++                const url = normalizeWechatImageUrl(rawUrl);
++                if (!/mmbiz\.qpic\.cn|mmbiz\.wpimg\.cn/i.test(url)) return match;
++                const filename = wechatImageFilename(url);
++                if (!seen.has(url)) {
++                    seen.add(url);
++                    pending.push({ url, filename });
++                }
++                return `![[X2MD/${filename}]]`;
++            }
++        );
++        return { ...data, article_content: articleContent, _x2md_wechat_images: pending };
++    }
++
++    function requestWechatImageDownloads(images) {
++        if (!Array.isArray(images) || !images.length) return;
++        if (typeof chrome === "undefined" || !chrome.runtime?.sendMessage) return;
++        try {
++            chrome.runtime.sendMessage({ action: "download_wechat_images", data: { images } }, () => {
++                void chrome.runtime?.lastError;
++            });
++        } catch (error) {
++            // 下载请求失败不应阻断笔记保存
++        }
++    }
++
+     function extractWechatDocumentData(doc = document, options = {}) {
+         const pageUrl = options.pageUrl || doc.location?.href || globalScope.location?.href || "";
+         const root = doc.querySelector?.("#js_content");
+@@ -299,6 +358,15 @@
+         const doc = context.document || globalScope.document;
+         const pageUrl = context.location?.href || doc?.location?.href || globalScope.location?.href || "";
+         const data = extractWechatDocumentData(doc, { pageUrl });
++        if (data) {
++            const localized = localizeWechatImagesForObsidian(data);
++            requestWechatImageDownloads(localized._x2md_wechat_images || []);
++            delete localized._x2md_wechat_images;
++            return globalScope.captureLegacyWebDocument?.(localized, {
++            capturedAt: context.capturedAt,
++            capturePath: "wechat-dom-article",
++            });
++        }
+         return globalScope.captureLegacyWebDocument?.(data, {
+             capturedAt: context.capturedAt,
+             capturePath: "wechat-dom-article",
 === extension/message_dispatcher.js ===
 --- message_dispatcher.js.bak-20261128	2026-11-28 15:36:48.312135600 +0800
-+++ message_dispatcher.js	2026-11-28 15:37:09.232735800 +0800
-@@ -95,6 +95,7 @@
++++ message_dispatcher.js	2026-11-28 16:14:47.117843900 +0800
+@@ -95,6 +95,8 @@
              force_save_tweet: (message) => deps.save(deps.applyTranslationOverride(message.data || {})),
              download_video: (message, sender) => deps.downloadVideo(message.data || {}, sender),
              download_audio_space: (message, sender) => deps.downloadAudioSpace(message.data || {}, sender),
 +            download_feishu_images: (message) => deps.downloadFeishuImages(message.data || {}),
++            download_wechat_images: (message) => deps.downloadWechatImages(message.data || {}),
              translate_tweet: async (message) => {
                  const id = message.data?.tweetId || String(message.data?.url || "").match(/\/status\/(\d+)/)?.[1] || "";
                  const result = await deps.translateTweet(id);
 === extension/background_runtime.js ===
 --- background_runtime.js.bak-20261128	2026-11-28 15:36:48.393717900 +0800
-+++ background_runtime.js	2026-11-28 15:37:18.556306300 +0800
-@@ -679,6 +679,27 @@
++++ background_runtime.js	2026-11-28 16:14:43.341493500 +0800
+@@ -679,6 +679,48 @@
              });
          }
  
@@ -93,14 +212,36 @@
 +            return { success: true, results };
 +        }
 +
++        async function downloadWechatImages(data) {
++            const images = Array.isArray(data?.images) ? data.images : [];
++            const results = [];
++            for (const item of images) {
++                const url = String(item?.url || "");
++                const filename = String(item?.filename || "");
++                if (!/^https:\/\/[^\/]*(?:mmbiz\.qpic\.cn|mmbiz\.wpimg\.cn)\//.test(url) || !filename || /[\\/]/.test(filename)) continue;
++                try {
++                    const downloadId = await startBrowserDownload({
++                        url,
++                        filename: `X2MD/${filename}`,
++                        conflictAction: "overwrite",
++                    });
++                    results.push({ url, filename, downloadId, success: true });
++                } catch (error) {
++                    results.push({ url, filename, success: false, error: error?.message || String(error) });
++                }
++            }
++            return { success: true, results };
++        }
++
          let offscreenCreating = null;
          async function ensureOffscreenDocument() {
              if (await chrome.offscreen.hasDocument()) return;
-@@ -915,6 +936,7 @@
+@@ -915,6 +957,8 @@
              enrich: (mode, data) => xEnrichment.enrich(mode, data),
              save: saveCapturePayload,
              downloadVideo,
 +            downloadFeishuImages,
++            downloadWechatImages,
              downloadAudioSpace,
              applyCustomSavePath: applyCustomSavePathSelection,
              applyTranslationOverride: applyTranslationOverrideToData,
