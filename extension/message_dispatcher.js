@@ -96,6 +96,7 @@
             download_video: (message, sender) => deps.downloadVideo(message.data || {}, sender),
             download_audio_space: (message, sender) => deps.downloadAudioSpace(message.data || {}, sender),
             download_feishu_images: (message) => deps.downloadFeishuImages(message.data || {}),
+            download_wechat_images: (message) => deps.downloadWechatImages(message.data || {}),
             translate_tweet: async (message) => {
                 const id = message.data?.tweetId || String(message.data?.url || "").match(/\/status\/(\d+)/)?.[1] || "";
                 const result = await deps.translateTweet(id);
